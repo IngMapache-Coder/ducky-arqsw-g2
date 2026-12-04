@@ -7,7 +7,7 @@ info:
 
     El contrato se diseña desde lo que la persona quiere lograr: saber a quién le va a enviar, enviar, saber qué pasó con su envío (incluso si perdió la respuesta), ver cuánto tiene y ver sus movimientos. Las llamadas internas entre `ms-pagos`, `ms-identidad`, `ms-antifraude` y `ms-ledger` no se exponen como endpoints.
 
-    **Recurso que no es una tabla:** `SaldoDisponible`. Es un cálculo sobre los asientos contables del ledger, no una fila que alguien edite.
+    **Recurso que no es una tabla:** `SaldoDisponible`. Es una vista del estado financiero cuya autoridad es el ledger; no es un recurso que la persona edite directamente.
 
     **Montos:** pesos colombianos (COP), enteros, sin decimales.
 servers:
@@ -73,7 +73,7 @@ paths:
       description: |
         Mueve dinero de la cuenta de quien llama a la cuenta del destinatario, identificado por su celular. El dinero se mueve una sola vez, en una única operación del ledger: o se debita y se acredita, o no pasa nada.
 
-        **Regla de negocio 1 — el saldo nunca queda negativo.** Aplica en cada envío. El caso exige que el saldo de un usuario no quede negativo ni inflado, ni siquiera por segundos (Caso 2, §4). Si el saldo disponible es menor que el monto, la API responde 422 con código `SALDO_INSUFICIENTE` y no se mueve dinero.
+        **Regla de negocio 1 — el saldo nunca queda negativo.** Aplica en cada envío. La arquitectura exige que el saldo de un usuario no quede negativo ni inflado, ni siquiera de forma transitoria. Si el saldo disponible es menor que el monto, la API responde 422 con código `SALDO_INSUFICIENTE` y no se mueve dinero.
 
         **Regla de negocio 2 — una demora del antifraude no frena un envío de monto bajo.** Aplica cuando el análisis antifraude no responde dentro del presupuesto de tiempo. El caso fija 2 segundos en el percentil 95 y advierte que la mayoría de los pagos son menores de $50.000. Si el monto es bajo (el umbral es un parámetro de negocio configurable), la transferencia se confirma con `revisionPosterior: true` y se revisa después. Si el monto no es bajo, la API responde 422 con código `RIESGO_RECHAZADO` y no se mueve dinero. Si el antifraude sí responde y marca riesgo alto, el resultado también es 422 `RIESGO_RECHAZADO`.
 
@@ -82,9 +82,8 @@ paths:
         - Si la primera sigue en proceso, la segunda espera su resultado y recibe la misma respuesta. No se inicia otro movimiento.
         - Si la primera fue rechazada (por ejemplo, saldo insuficiente), la segunda recibe el mismo error. Para intentarlo de nuevo con otro monto o cuando ya haya saldo, hay que usar una clave nueva.
         - Si la clave se reutiliza con otro monto o destinatario, responde 409 `CLAVE_REUTILIZADA`.
-        - Si el sistema no puede saber con certeza el resultado, responde 503 y nunca simula una confirmación. Se puede reintentar con la misma clave sin riesgo de cobro doble, o consultar el resultado en `GET /transferencias/{transaccionId}`.
+        - Si el sistema no puede saber con certeza el resultado, responde 503 y nunca simula una confirmación. Se puede reintentar `POST /transferencias` con la misma clave y los mismos datos sin riesgo de cobro doble. Si la app ya conoce el `transaccionId`, también puede consultar `GET /transferencias/{transaccionId}`.
 
-        El sistema recuerda cada clave por al menos 24 horas.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -177,9 +176,9 @@ paths:
       operationId: consultarTransferencia
       summary: Consulta qué pasó con una transferencia
       description: |
-        Sirve para quien envió dinero y no recibió la respuesta (por ejemplo, por un corte de la red celular) y quiere saber si el envío se hizo antes de decidir qué hacer. No cobra ni modifica nada.
+        Consulta el estado de una transferencia cuando la app ya conoce su `transaccionId`. No cobra ni modifica nada.
 
-        El `transaccionId` coincide con la `Idempotency-Key` con la que se creó la transferencia, de modo que quien perdió la respuesta puede consultarla con el dato que ya tiene. Solo se puede consultar una transferencia propia; si no existe o es de otra persona, la respuesta es 404.
+        La `Idempotency-Key` identifica la intención de envío y no se asume que sea igual al `transaccionId`. Si la respuesta del POST se pierde antes de que la app conozca el `transaccionId`, la forma segura de recuperar el resultado es repetir `POST /transferencias` con la misma `Idempotency-Key` y los mismos datos; el sistema devuelve el resultado original sin volver a mover dinero. Solo se puede consultar una transferencia propia; si no existe o es de otra persona, la respuesta es 404.
       parameters:
         - name: transaccionId
           in: path
@@ -217,7 +216,7 @@ paths:
       operationId: consultarSaldo
       summary: Consulta el saldo disponible
       description: |
-        Devuelve lo que la persona puede gastar ahora. Se calcula a partir de los asientos del ledger, que es la única autoridad sobre los saldos. Si el ledger no está disponible, la API responde 503 en lugar de mostrar un saldo aproximado.
+        Devuelve lo que la persona puede gastar ahora según el estado financiero cuya autoridad es el ledger. Si el ledger no está disponible, la API responde 503 en lugar de mostrar un saldo aproximado.
       responses:
         "200":
           description: Saldo disponible en este momento.
