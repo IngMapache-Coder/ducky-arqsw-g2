@@ -1,0 +1,401 @@
+openapi: 3.1.0
+info:
+  title: API de transferencias entre personas — Ducky
+  version: 1.0.0
+  description: |
+    Contrato público del flujo principal de la billetera digital Ducky: **enviar dinero a otra persona por su número de celular** (RF-03). Lo consume la app móvil a través del API Gateway.
+
+    El contrato se diseña desde lo que la persona quiere lograr: saber a quién le va a enviar, enviar, saber qué pasó con su envío (incluso si perdió la respuesta), ver cuánto tiene y ver sus movimientos. Las llamadas internas entre `ms-pagos`, `ms-identidad`, `ms-antifraude` y `ms-ledger` no se exponen como endpoints.
+
+    **Recurso que no es una tabla:** `SaldoDisponible`. Es un cálculo sobre los asientos contables del ledger, no una fila que alguien edite.
+
+    **Montos:** pesos colombianos (COP), enteros, sin decimales.
+servers:
+  - url: https://api.ducky.example/v1
+    description: API Gateway (Kong). Dirección de ejemplo, el despliegue real no forma parte de este examen.
+security:
+  - bearerAuth: []
+tags:
+  - name: Destinatarios
+    description: Saber a quién se le va a enviar antes de enviar.
+  - name: Transferencias
+    description: Enviar dinero y consultar qué pasó con un envío.
+  - name: Cuenta
+    description: Saldo y movimientos de la persona que usa la app.
+
+paths:
+  /destinatarios:
+    get:
+      tags: [Destinatarios]
+      operationId: consultarDestinatario
+      summary: Verifica a quién se enviará el dinero
+      description: |
+        Dado un número de celular, devuelve el nombre visible de la persona (abreviado) para que quien envía confirme que es la correcta antes de transferir.
+
+        Por privacidad no devuelve documento, cuenta ni saldo. Si el celular no existe o la cuenta no puede recibir dinero, la respuesta es la misma (404), para que la consulta no sirva para descubrir quién tiene cuenta. El gateway limita la frecuencia de esta consulta (429).
+      parameters:
+        - name: celular
+          in: query
+          required: true
+          description: Celular del destinatario, 10 dígitos.
+          schema:
+            $ref: '#/components/schemas/Celular'
+      responses:
+        "200":
+          description: Hay una cuenta que puede recibir dinero con ese celular.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destinatario'
+        "400":
+          $ref: '#/components/responses/SolicitudInvalida'
+        "401":
+          $ref: '#/components/responses/NoAutenticado'
+        "404":
+          description: No existe una cuenta que pueda recibir dinero con ese celular.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: DESTINATARIO_NO_ENCONTRADO, mensaje: No encontramos a nadie que pueda recibir dinero con ese celular. }
+        "429":
+          description: Demasiadas consultas seguidas. Se puede reintentar después del tiempo indicado.
+          headers:
+            Retry-After:
+              description: Segundos que hay que esperar.
+              schema: { type: integer }
+
+  /transferencias:
+    post:
+      tags: [Transferencias]
+      operationId: crearTransferencia
+      summary: Envía dinero a otra persona
+      description: |
+        Mueve dinero de la cuenta de quien llama a la cuenta del destinatario, identificado por su celular. El dinero se mueve una sola vez, en una única operación del ledger: o se debita y se acredita, o no pasa nada.
+
+        **Regla de negocio 1 — el saldo nunca queda negativo.** Aplica en cada envío. El caso exige que el saldo de un usuario no quede negativo ni inflado, ni siquiera por segundos (Caso 2, §4). Si el saldo disponible es menor que el monto, la API responde 422 con código `SALDO_INSUFICIENTE` y no se mueve dinero.
+
+        **Regla de negocio 2 — el tendero no espera por la revisión antifraude.** Aplica cuando el análisis antifraude no responde dentro del presupuesto de tiempo. El caso fija 2 segundos en el percentil 95 y advierte que la mayoría de los pagos son menores de $50.000. Si el monto es bajo (el umbral es un parámetro de negocio configurable), la transferencia se confirma con `revisionPosterior: true` y se revisa después. Si el riesgo es aparentemente alto, o el monto no es bajo, la API responde 422 con código `RIESGO_RECHAZADO` y no se mueve dinero.
+
+        **Si la misma petición llega dos veces.** La cabecera `Idempotency-Key` identifica la intención de enviar. Una misma clave nunca produce dos débitos:
+        - Si la primera petición ya terminó, la segunda recibe exactamente la misma respuesta que la primera (mismo `transaccionId`) y la cabecera `Idempotent-Replayed: true`. No se vuelve a debitar.
+        - Si la primera sigue en proceso, la segunda espera su resultado y recibe la misma respuesta. No se inicia otro movimiento.
+        - Si la primera fue rechazada (por ejemplo, saldo insuficiente), la segunda recibe el mismo error. Para intentarlo de nuevo con otro monto o cuando ya haya saldo, hay que usar una clave nueva.
+        - Si la clave se reutiliza con otro monto o destinatario, responde 409 `CLAVE_REUTILIZADA`.
+        - Si el sistema no puede saber con certeza el resultado, responde 503 y nunca simula una confirmación. Se puede reintentar con la misma clave sin riesgo de cobro doble, o consultar el resultado en `GET /transferencias/{transaccionId}`.
+
+        El sistema recuerda cada clave por al menos 24 horas.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: |
+            Identificador único de esta intención de envío, generado por la app (UUID). Se reutiliza tal cual en cada reintento de la misma transferencia y se cambia en cada transferencia nueva.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferenciaSolicitud'
+            example:
+              celularDestino: "3001234567"
+              monto: 30000
+              concepto: Almuerzo
+      responses:
+        "201":
+          description: La transferencia quedó confirmada. Si es una repetición de una petición ya procesada, se devuelve la misma respuesta.
+          headers:
+            Idempotent-Replayed:
+              description: "`true` cuando esta respuesta es la de una petición anterior con la misma clave."
+              schema: { type: boolean }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transferencia'
+              example:
+                transaccionId: 7b8f1c52-3a0e-4c55-9a5e-0f2d6b1c9e11
+                estado: CONFIRMADA
+                monto: 30000
+                celularDestino: "3001234567"
+                fecha: "2026-12-04T15:32:10-05:00"
+                revisionPosterior: false
+        "400":
+          $ref: '#/components/responses/SolicitudInvalida'
+        "401":
+          $ref: '#/components/responses/NoAutenticado'
+        "403":
+          description: La cuenta de quien envía está bloqueada o no tiene permiso para operar.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: CUENTA_BLOQUEADA, mensaje: Tu cuenta no puede enviar dinero en este momento. }
+        "404":
+          description: No existe una cuenta que pueda recibir dinero con ese celular.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: DESTINATARIO_NO_ENCONTRADO, mensaje: No encontramos a nadie que pueda recibir dinero con ese celular. }
+        "409":
+          description: La clave de idempotencia ya se usó con un monto o destinatario distinto. No se mueve dinero.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: CLAVE_REUTILIZADA, mensaje: Esa clave ya se usó para otra transferencia. Usa una clave nueva. }
+        "422":
+          description: |
+            La transferencia no cumple una regla de negocio. No se movió dinero. Códigos posibles: `SALDO_INSUFICIENTE` (regla 1) y `RIESGO_RECHAZADO` (regla 2). El mensaje de riesgo es genérico a propósito, para no revelar cómo funcionan las reglas antifraude.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                saldoInsuficiente:
+                  value: { codigo: SALDO_INSUFICIENTE, mensaje: No tienes saldo suficiente para enviar este monto. }
+                riesgoRechazado:
+                  value: { codigo: RIESGO_RECHAZADO, mensaje: No pudimos completar esta transferencia. }
+        "503":
+          description: El resultado no se pudo determinar a tiempo. No se simula una confirmación. Reintentar con la misma `Idempotency-Key` es seguro.
+          headers:
+            Retry-After:
+              description: Segundos sugeridos antes de reintentar.
+              schema: { type: integer }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: RESULTADO_INCIERTO, mensaje: No pudimos confirmar el resultado. Reintenta con la misma clave. }
+
+  /transferencias/{transaccionId}:
+    get:
+      tags: [Transferencias]
+      operationId: consultarTransferencia
+      summary: Consulta qué pasó con una transferencia
+      description: |
+        Sirve para quien envió dinero y no recibió la respuesta (por ejemplo, por un corte de la red celular) y quiere saber si el envío se hizo antes de decidir qué hacer. No cobra ni modifica nada.
+
+        El `transaccionId` coincide con la `Idempotency-Key` con la que se creó la transferencia, de modo que quien perdió la respuesta puede consultarla con el dato que ya tiene. Solo se puede consultar una transferencia propia; si no existe o es de otra persona, la respuesta es 404.
+      parameters:
+        - name: transaccionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Estado actual de la transferencia.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transferencia'
+              example:
+                transaccionId: 7b8f1c52-3a0e-4c55-9a5e-0f2d6b1c9e11
+                estado: CONFIRMADA
+                monto: 30000
+                celularDestino: "3001234567"
+                fecha: "2026-12-04T15:32:10-05:00"
+                revisionPosterior: false
+        "401":
+          $ref: '#/components/responses/NoAutenticado'
+        "404":
+          description: No existe una transferencia propia con ese identificador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: TRANSFERENCIA_NO_ENCONTRADA, mensaje: No encontramos esa transferencia. }
+
+  /cuentas/mia/saldo:
+    get:
+      tags: [Cuenta]
+      operationId: consultarSaldo
+      summary: Consulta el saldo disponible
+      description: |
+        Devuelve lo que la persona puede gastar ahora. Se calcula a partir de los asientos del ledger, que es la única autoridad sobre los saldos. Si el ledger no está disponible, la API responde 503 en lugar de mostrar un saldo aproximado.
+      responses:
+        "200":
+          description: Saldo disponible en este momento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaldoDisponible'
+              example: { saldo: 70000, moneda: COP, calculadoEn: "2026-12-04T15:32:11-05:00" }
+        "401":
+          $ref: '#/components/responses/NoAutenticado'
+        "503":
+          description: No se puede garantizar el saldo ahora. Se prefiere no mostrar un dato que podría ser incorrecto.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: { codigo: SALDO_NO_DISPONIBLE, mensaje: No pudimos consultar tu saldo. Intenta de nuevo en un momento. }
+
+  /cuentas/mia/movimientos:
+    get:
+      tags: [Cuenta]
+      operationId: listarMovimientos
+      summary: Lista los movimientos de la persona
+      description: |
+        Historial de transferencias enviadas y recibidas, de la más reciente a la más antigua, en páginas. El historial se alimenta de eventos publicados después de confirmar el movimiento, por lo que una transferencia recién confirmada puede tardar unos segundos en aparecer aquí; la fuente de verdad inmediata es `GET /transferencias/{transaccionId}`.
+      parameters:
+        - name: limite
+          in: query
+          description: Cantidad máxima de movimientos por página.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          description: Valor de `siguienteCursor` de la página anterior.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Página de movimientos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginaMovimientos'
+              example:
+                items:
+                  - transaccionId: 7b8f1c52-3a0e-4c55-9a5e-0f2d6b1c9e11
+                    tipo: ENVIADO
+                    monto: 30000
+                    contraparte: María P.
+                    fecha: "2026-12-04T15:32:10-05:00"
+                siguienteCursor: null
+        "400":
+          $ref: '#/components/responses/SolicitudInvalida'
+        "401":
+          $ref: '#/components/responses/NoAutenticado'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token que valida el API Gateway.
+  responses:
+    SolicitudInvalida:
+      description: Falta un dato obligatorio o tiene un formato inválido. No se mueve dinero.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: { codigo: SOLICITUD_INVALIDA, mensaje: El celular debe tener 10 dígitos. }
+    NoAutenticado:
+      description: Falta el token o no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: { codigo: NO_AUTENTICADO, mensaje: Inicia sesión de nuevo. }
+  schemas:
+    Celular:
+      type: string
+      pattern: '^[0-9]{10}$'
+      examples: ["3001234567"]
+    Error:
+      type: object
+      required: [codigo, mensaje]
+      properties:
+        codigo:
+          type: string
+          description: Código estable para que la app decida qué hacer.
+        mensaje:
+          type: string
+          description: Texto que se puede mostrar a la persona.
+    Destinatario:
+      type: object
+      required: [celular, nombreVisible]
+      properties:
+        celular:
+          $ref: '#/components/schemas/Celular'
+        nombreVisible:
+          type: string
+          description: Nombre abreviado para confirmar la identidad sin revelar datos personales.
+          examples: [María P.]
+    TransferenciaSolicitud:
+      type: object
+      required: [celularDestino, monto]
+      properties:
+        celularDestino:
+          $ref: '#/components/schemas/Celular'
+        monto:
+          type: integer
+          minimum: 1
+          description: Pesos colombianos, sin decimales.
+        concepto:
+          type: string
+          maxLength: 60
+    Transferencia:
+      type: object
+      required: [transaccionId, estado, monto, celularDestino, fecha]
+      properties:
+        transaccionId:
+          type: string
+          format: uuid
+        estado:
+          type: string
+          enum: [EN_PROCESO, CONFIRMADA, RECHAZADA]
+          description: EN_PROCESO solo aparece al consultar una transferencia que aún se está procesando.
+        monto:
+          type: integer
+        celularDestino:
+          $ref: '#/components/schemas/Celular'
+        fecha:
+          type: string
+          format: date-time
+        revisionPosterior:
+          type: boolean
+          description: "`true` si la transferencia se confirmó sin análisis antifraude completo y se revisará después (regla 2)."
+        motivoRechazo:
+          type: string
+          description: Código del error cuando el estado es RECHAZADA.
+    SaldoDisponible:
+      type: object
+      required: [saldo, moneda, calculadoEn]
+      properties:
+        saldo:
+          type: integer
+          description: Pesos colombianos disponibles. Nunca es negativo.
+          minimum: 0
+        moneda:
+          type: string
+          const: COP
+        calculadoEn:
+          type: string
+          format: date-time
+    Movimiento:
+      type: object
+      required: [transaccionId, tipo, monto, contraparte, fecha]
+      properties:
+        transaccionId:
+          type: string
+          format: uuid
+        tipo:
+          type: string
+          enum: [ENVIADO, RECIBIDO]
+        monto:
+          type: integer
+        contraparte:
+          type: string
+          description: Nombre abreviado de la otra persona.
+        fecha:
+          type: string
+          format: date-time
+    PaginaMovimientos:
+      type: object
+      required: [items, siguienteCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Movimiento'
+        siguienteCursor:
+          type: [string, "null"]
+          description: Cursor para pedir la página siguiente; null si no hay más.
