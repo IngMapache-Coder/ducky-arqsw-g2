@@ -5,7 +5,30 @@
 **Ducky** es una billetera digital para pagos entre personas y comercios de barrio. Este repositorio guarda el código, la prueba y los ADR del segundo previo, esto último mencionado y el resto de la documentación del proyecto vive en la Wiki.
 
 ---
-## ¿Qué se entrega en este previo?
+## Examen final: el contrato del flujo principal
+
+Contrato de la API de **transferencias entre personas** (RF-03), probado con un agente de IA que solo vio el contrato.
+
+| Archivo | Contenido |
+|---|---|
+| [docs/openapi.yaml](docs/openapi.yaml) | Contrato OpenAPI 3.1: 5 operaciones, recurso `SaldoDisponible` (no es una tabla), errores por operación, idempotencia en `POST /transferencias` y dos reglas de negocio |
+| [docs/swagger-contrato.png](docs/swagger-contrato.png) · [docs/swagger-post-transferencias.png](docs/swagger-post-transferencias.png) | Captura del contrato dibujado en Swagger |
+| [docs/prueba-contrato.md](docs/prueba-contrato.md) | Tarea, respuesta del agente y tabla con los tres cambios al contrato |
+| [docs/cierre.md](docs/cierre.md) | Mirada atrás: el ADR que cambiaríamos y el atajo que queda |
+
+**Video del examen final (máx. 8 min):** PENDIENTE_ENLACE_YOUTUBE
+
+| Integrante | Qué hizo | Dónde está | Parte del video |
+|---|---|---|---|
+| Anyela Jhohana Herrera Lobo | Alcance del contrato, operaciones y recurso que no es una tabla | docs/openapi.yaml | 1. El flujo y los recursos |
+| Daniela Alejandra Barreto Ibarra | Requests, responses, errores y regla de negocio 1 | docs/openapi.yaml | 2. Una operación completa |
+| Laura Isabella Correa Nieto | Idempotencia, estados y regla de negocio 2 | docs/openapi.yaml | 2. Una operación completa (apoyo) |
+| Josue Daniel Perez Guerrero | Prueba del contrato con un agente y los tres cambios | docs/prueba-contrato.md | 3. Las reglas y la prueba |
+| Jesús Daniel Lozano Erazo | Mirada atrás: ADR que cambiaríamos y atajo que queda | docs/cierre.md | 4. La mirada atrás |
+| Diego Sebastian Cuadros Murillo | Integración, validación en Swagger y capturas, README y edición del video | README.md, docs/swagger-*.png | Edición y montaje |
+
+---
+## Segundo previo: ¿Qué se entrega en este previo?
 
 Un recorte del sistema, no la billetera completa: el camino necesario para demostrar con una prueba automatizada un escenario de calidad. El código cubre ms-pagos → ms-ledger, escrito en JavaScript; el diseño completo de microservicios está documentado en la Wiki.
 
@@ -32,7 +55,7 @@ Requisitos: Node.js v20 o superior. Sin dependencias externas (`npm install` no 
 |Medición únicamente SIN idempotencia|`pnpm run medir:sin`|Mide latencia y débitos duplicados de la versión vulnerable (200 débitos)|
 
 ---
-## Video de sustentación
+## Video de sustentación del segundo previo
 
 P6:[(https://youtu.be/NHfZRwCWCtc)](https://youtu.be/NHfZRwCWCtc)
 
