@@ -81,8 +81,13 @@ paths:
         - Si la primera petición ya terminó, la segunda recibe exactamente la misma respuesta que la primera (mismo `transaccionId`) y la cabecera `Idempotent-Replayed: true`. No se vuelve a debitar.
         - Si la primera sigue en proceso (`EN_PROCESO`), la segunda espera su resultado y recibe la misma respuesta sin iniciar otro movimiento. Si el tiempo de espera se agota antes de que termine, responde `503 RESULTADO_INCIERTO` para que la app reintente con la misma `Idempotency-Key` o consulte `GET /transferencias/{transaccionId}`.
         - Si la primera fue rechazada (por ejemplo, saldo insuficiente), la segunda recibe el mismo error. Para intentarlo de nuevo con otro monto o cuando ya haya saldo, hay que usar una clave nueva.
+        - Dos peticiones son "la misma transferencia" cuando coinciden en `Idempotency-Key`, `celularDestino` y `monto`. El campo `concepto` no participa en la comparación: puede variar entre reintentos sin generar 409.
         - Si la clave se reutiliza con otro monto o destinatario, responde 409 `CLAVE_REUTILIZADA`.
         - Si el sistema no puede saber con certeza el resultado, responde 503 y nunca simula una confirmación. Se puede reintentar `POST /transferencias` con la misma clave y los mismos datos sin riesgo de cobro doble. Si la app ya conoce el `transaccionId`, también puede consultar `GET /transferencias/{transaccionId}`.
+
+        **El 201 nunca devuelve `EN_PROCESO`.** Esta operación solo responde cuando el resultado es definitivo (`CONFIRMADA`). El estado `EN_PROCESO` solo puede aparecer en `GET /transferencias/{transaccionId}`.
+
+        **Reintentos cuando no llega ninguna respuesta.** Si se corta la conexión y no hay respuesta ni `Retry-After`, la app reintenta con la misma `Idempotency-Key` y los mismos datos usando espera exponencial (por ejemplo 2 s, 4 s y 8 s), con un máximo de 3 reintentos o 30 segundos en total. Después de eso informa a la persona que el resultado está pendiente; no genera una clave nueva, porque eso sí podría producir un segundo envío.
 
       parameters:
         - name: Idempotency-Key
@@ -124,23 +129,6 @@ paths:
                     celularDestino: "3001234567"
                     fecha: "2026-12-04T15:32:10-05:00"
                     revisionPosterior: false
-                enProceso:
-                  summary: Transferencia aún en proceso
-                  value:
-                    transaccionId: 7b8f1c52-3a0e-4c55-9a5e-0f2d6b1c9e11
-                    estado: EN_PROCESO
-                    monto: 30000
-                    celularDestino: "3001234567"
-                    fecha: "2026-12-04T15:32:10-05:00"
-                rechazada:
-                  summary: Transferencia rechazada por regla de negocio
-                  value:
-                    transaccionId: 7b8f1c52-3a0e-4c55-9a5e-0f2d6b1c9e11
-                    estado: RECHAZADA
-                    monto: 30000
-                    celularDestino: "3001234567"
-                    fecha: "2026-12-04T15:32:10-05:00"
-                    motivoRechazo: SALDO_INSUFICIENTE
         "400":
           $ref: '#/components/responses/SolicitudInvalida'
         "401":
