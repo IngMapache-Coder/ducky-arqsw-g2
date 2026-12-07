@@ -16,7 +16,7 @@ Contrato de la API de **transferencias entre personas** (RF-03), probado con un 
 | [docs/prueba-contrato.md](docs/prueba-contrato.md) | Tarea, respuesta del agente y tabla con los tres cambios al contrato |
 | [docs/cierre.md](docs/cierre.md) | Mirada atrás: el ADR que cambiaríamos y el atajo que queda |
 
-**Video del examen final (máx. 8 min):** PENDIENTE_ENLACE_YOUTUBE
+**Video del examen final (máx. 8 min):** [Ver en YouTube](https://youtu.be/rAXbvWGh7as)
 
 | Integrante | Qué hizo | Dónde está | Parte del video |
 |---|---|---|---|
